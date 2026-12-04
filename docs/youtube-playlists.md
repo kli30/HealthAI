@@ -21,6 +21,14 @@ URLs (`/playlist?list=...` or `/watch?...&list=...`) and IDs with `PL`, `UU`, `F
 this client does not authenticate). Input is validated and canonicalized before
 providers run. Duplicate video IDs produce one dictionary entry, in first-seen
 order. Invalid or malformed provider entries fail explicitly, not silently.
+Raw selected-tab and continuation structures are validated before yt-dlp can
+skip entries. Normal iterator exhaustion is accepted only after all validated
+raw video IDs were yielded and all discovered continuation tokens were consumed;
+cycles, incomplete pages, unknown renderers and discarded entries fail closed.
+This uses an instance-local registered extractor subclass with two upstream-private
+parser overrides, covered by real-parser positive and negative fixtures. A new
+YouTube layout may return `provider_error` until support is updated; it is never
+silently treated as an empty or complete playlist.
 
 ```python
 from src.youtube_playlist import PlaylistError, YouTubePlaylistClient
@@ -102,7 +110,7 @@ Offline checks (install build/test tools from README first):
 
 ```bash
 python -m pytest --capture=sys -q
-ruff check src/youtube_text.py src/youtube_playlist.py tests
-ruff format --check src/youtube_text.py src/youtube_playlist.py tests
-mypy --explicit-package-bases --follow-untyped-imports src/youtube_text.py src/youtube_playlist.py tests
+ruff check src/youtube_text.py src/youtube_playlist*.py tests
+ruff format --check src/youtube_text.py src/youtube_playlist*.py tests
+mypy --explicit-package-bases --follow-untyped-imports src/youtube_text.py src/youtube_playlist*.py tests
 ```

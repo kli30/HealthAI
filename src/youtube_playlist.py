@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
+from src.youtube_playlist_validation import register_playlist_validation
 from src.youtube_text import (
     DefaultYouTubeProvider,
     ProviderError,
@@ -212,7 +213,8 @@ class DefaultPlaylistProvider:
 
         class Logger:
             def debug(self, message: str) -> None:
-                pass
+                if "detected youtube feed looping" in message.casefold():
+                    raise ProviderError("provider_error")
 
             def warning(self, message: str) -> None:
                 if DefaultYouTubeProvider._is_block_signal(message):
@@ -244,6 +246,7 @@ class DefaultPlaylistProvider:
         }
         try:
             with YoutubeDL(options) as extractor:
+                validation = register_playlist_validation(extractor)
                 DefaultYouTubeProvider.pace_extractor(extractor, policy.before_request)
                 info = extractor.extract_info(normalized[1], download=False)
                 if not isinstance(info, dict) or info.get("_type") != "playlist":
@@ -262,6 +265,8 @@ class DefaultPlaylistProvider:
                     ):
                         raise ProviderError("provider_error")
                     yield video_id
+                if not validation.complete:
+                    raise ProviderError("provider_error")
         except (DownloadError, ExtractorError) as exc:
             # Lazy iteration can surface raw ExtractorError outside extract_info.
             message = str(exc).casefold()

@@ -68,9 +68,9 @@ class BatchTests(unittest.TestCase):
         self.discovery_calls.append(url)
         yield from self.ids
 
-    def client(self, discover=None):
+    def client(self, discover=None, state_dir=None):
         return YouTubePlaylistClient(
-            state_dir=self.root,
+            state_dir=state_dir or self.root,
             discover=discover or self.discover,
             provider_factory=lambda before_request: FakeProvider(
                 before_request, self.failures, self.calls
@@ -330,8 +330,10 @@ class BatchTests(unittest.TestCase):
             yield {"id": FIRST}
 
         def playlist(extractor, url, download):
-            tab = {"content": {"sectionListRenderer": {}}}
-            iterator = YoutubeTabIE(extractor)._entries(tab, PLAYLIST, {}, None, None)
+            tab = {"content": {"sectionListRenderer": {"contents": []}}}
+            iterator = extractor.get_info_extractor("YoutubeTab")._entries(
+                tab, PLAYLIST, {}, None, None
+            )
             return {"_type": "playlist", "entries": iterator}
 
         client = self.client(discover=DefaultPlaylistProvider().ids)
@@ -362,10 +364,10 @@ class BatchTests(unittest.TestCase):
             yield {"id": FIRST}
 
         def playlist(extractor, url, download):
-            tab = {"content": {"sectionListRenderer": {}}}
+            tab = {"content": {"sectionListRenderer": {"contents": []}}}
             return {
                 "_type": "playlist",
-                "entries": YoutubeTabIE(extractor)._entries(
+                "entries": extractor.get_info_extractor("YoutubeTab")._entries(
                     tab, PLAYLIST, {}, None, None
                 ),
             }
@@ -398,6 +400,244 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(api.call_count, 1)
         saved = json.loads((self.root / f"{PLAYLIST}.json").read_text())
         self.assertTrue(saved["discovery_complete"])
+
+    def test_raw_malformed_continuations_cannot_be_silently_discarded(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.youtube import YoutubeTabIE
+
+        def initial_entries(extractor, renderer, continuation_list):
+            continuation_list[0] = {"continuation": "NEXT_PAGE"}
+            yield {"id": FIRST}
+
+        def playlist(extractor, url, download):
+            tab = {"content": {"sectionListRenderer": {"contents": []}}}
+            return {
+                "_type": "playlist",
+                "entries": extractor.get_info_extractor("YoutubeTab")._entries(
+                    tab, PLAYLIST, {}, None, None
+                ),
+            }
+
+        items = [
+            {"playlistVideoRenderer": {"title": {"runs": [{"text": "Missing ID"}]}}},
+            {"playlistVideoRenderer": {"videoId": "bad"}},
+            {"unrecognizedVideoRenderer": {"videoId": SECOND}},
+            {"playlistPanelVideoRenderer": {"videoId": SECOND}},
+            {"continuationItemRenderer": {"continuationEndpoint": {}}},
+            None,
+        ]
+        for index, item in enumerate(items):
+            root = self.root / str(index)
+            payload = {
+                "onResponseReceivedActions": [
+                    {"appendContinuationItemsAction": {"continuationItems": [item]}}
+                ]
+            }
+            with (
+                self.subTest(item=item),
+                patch.object(YoutubeDL, "extract_info", new=playlist),
+                patch.object(YoutubeTabIE, "_extract_entries", new=initial_entries),
+                patch.object(YoutubeTabIE, "_call_api", return_value=payload) as api,
+                self.assertRaises(PlaylistError) as caught,
+            ):
+                self.client(discover=DefaultPlaylistProvider().ids, state_dir=root).get(
+                    URL
+                )
+            self.assertEqual(caught.exception.status, "provider_error")
+            self.assertEqual(api.call_count, 1)
+            state = json.loads((root / f"{PLAYLIST}.json").read_text())
+            self.assertFalse(state["discovery_complete"])
+        self.assertEqual(self.calls, [])
+
+    def test_raw_malformed_initial_page_is_not_an_empty_playlist(self):
+        from yt_dlp import YoutubeDL
+
+        def playlist(extractor, url, download):
+            tab = {
+                "content": {
+                    "sectionListRenderer": {
+                        "contents": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "playlistVideoListRenderer": {
+                                                "contents": [
+                                                    {
+                                                        "playlistVideoRenderer": {
+                                                            "title": {
+                                                                "simpleText": "Missing ID"
+                                                            }
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+            return {
+                "_type": "playlist",
+                "entries": extractor.get_info_extractor("YoutubeTab")._entries(
+                    tab, PLAYLIST, {}, None, None
+                ),
+            }
+
+        with (
+            patch.object(YoutubeDL, "extract_info", new=playlist),
+            self.assertRaises(PlaylistError) as caught,
+        ):
+            self.client(discover=DefaultPlaylistProvider().ids).get(URL)
+        self.assertEqual(caught.exception.status, "provider_error")
+        self.assertEqual(self.calls, [])
+
+    def test_real_upstream_explicit_empty_continuation_completes(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.youtube import YoutubeTabIE
+
+        def initial_entries(extractor, renderer, continuation_list):
+            continuation_list[0] = {"continuation": "NEXT_PAGE"}
+            yield {"id": FIRST}
+
+        def playlist(extractor, url, download):
+            tab = {"content": {"sectionListRenderer": {"contents": []}}}
+            return {
+                "_type": "playlist",
+                "entries": extractor.get_info_extractor("YoutubeTab")._entries(
+                    tab, PLAYLIST, {}, None, None
+                ),
+            }
+
+        payload = {
+            "onResponseReceivedActions": [
+                {"appendContinuationItemsAction": {"continuationItems": []}}
+            ]
+        }
+        with (
+            patch.object(YoutubeDL, "extract_info", new=playlist),
+            patch.object(YoutubeTabIE, "_extract_entries", new=initial_entries),
+            patch.object(YoutubeTabIE, "_call_api", return_value=payload),
+        ):
+            result = self.client(discover=DefaultPlaylistProvider().ids).get(URL)
+        self.assertEqual(list(result), [FIRST])
+        self.assertEqual(result[FIRST]["status"], "ok")
+        state = json.loads((self.root / f"{PLAYLIST}.json").read_text())
+        self.assertTrue(state["discovery_complete"])
+
+    def test_real_initial_video_and_empty_playlist_are_accepted(self):
+        from yt_dlp import YoutubeDL
+
+        for index, contents in enumerate(
+            (
+                [],
+                [
+                    {
+                        "itemSectionRenderer": {
+                            "contents": [
+                                {
+                                    "playlistVideoListRenderer": {
+                                        "contents": [
+                                            {
+                                                "playlistVideoRenderer": {
+                                                    "videoId": FIRST,
+                                                    "title": {"simpleText": "First"},
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ],
+            )
+        ):
+
+            def playlist(extractor, url, download, contents=contents):
+                tab = {"content": {"sectionListRenderer": {"contents": contents}}}
+                return {
+                    "_type": "playlist",
+                    "entries": extractor.get_info_extractor("YoutubeTab")._entries(
+                        tab, PLAYLIST, {}, None, None
+                    ),
+                }
+
+            with (
+                self.subTest(contents=contents),
+                patch.object(YoutubeDL, "extract_info", new=playlist),
+            ):
+                result = self.client(
+                    discover=DefaultPlaylistProvider().ids,
+                    state_dir=self.root / str(index),
+                ).get(URL)
+            self.assertEqual(list(result), [] if index == 0 else [FIRST])
+
+    def test_repeated_upstream_continuation_is_not_claimed_complete(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.youtube import YoutubeTabIE
+
+        def initial_entries(extractor, renderer, continuation_list):
+            continuation_list[0] = {"continuation": "REPEATED"}
+            yield {"id": FIRST}
+
+        def playlist(extractor, url, download):
+            tab = {"content": {"sectionListRenderer": {"contents": []}}}
+            return {
+                "_type": "playlist",
+                "entries": extractor.get_info_extractor("YoutubeTab")._entries(
+                    tab, PLAYLIST, {}, None, None
+                ),
+            }
+
+        payload = {
+            "onResponseReceivedActions": [
+                {
+                    "appendContinuationItemsAction": {
+                        "continuationItems": [
+                            {"playlistVideoRenderer": {"videoId": SECOND}},
+                            {
+                                "continuationItemRenderer": {
+                                    "continuationEndpoint": {
+                                        "continuationCommand": {"token": "REPEATED"}
+                                    }
+                                }
+                            },
+                        ]
+                    }
+                }
+            ]
+        }
+        with (
+            patch.object(YoutubeDL, "extract_info", new=playlist),
+            patch.object(YoutubeTabIE, "_extract_entries", new=initial_entries),
+            patch.object(YoutubeTabIE, "_call_api", return_value=payload),
+            self.assertRaises(PlaylistError) as caught,
+        ):
+            self.client(discover=DefaultPlaylistProvider().ids).get(URL)
+        self.assertEqual(caught.exception.status, "provider_error")
+        self.assertEqual(self.calls, [])
+
+    def test_default_discovery_requires_validated_completion_evidence(self):
+        from yt_dlp import YoutubeDL
+
+        with (
+            patch.object(
+                YoutubeDL,
+                "extract_info",
+                return_value={"_type": "playlist", "entries": [{"id": FIRST}]},
+            ),
+            self.assertRaises(PlaylistError) as caught,
+        ):
+            self.client(discover=DefaultPlaylistProvider().ids).get(URL)
+        self.assertEqual(caught.exception.status, "provider_error")
+        self.assertEqual(list(caught.exception.results), [FIRST])
+        self.assertEqual(self.calls, [])
+        state = json.loads((self.root / f"{PLAYLIST}.json").read_text())
+        self.assertFalse(state["discovery_complete"])
 
     def test_transcript_block_resume_preserves_successful_metadata(self):
         self.failures[("transcript", FIRST)] = ["provider_error"]
@@ -520,12 +760,63 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(extractor.params["extractor_retries"], 0)
             self.assertEqual(extractor.params["extract_flat"], "in_playlist")
 
-            def entries():
-                for video_id in (FIRST, SECOND):
-                    extractor.urlopen("https://www.youtube.com/")
-                    yield {"id": video_id}
+            extractor.urlopen("https://www.youtube.com/")
+            tab = {
+                "content": {
+                    "sectionListRenderer": {
+                        "contents": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "playlistVideoListRenderer": {
+                                                "contents": [
+                                                    {
+                                                        "playlistVideoRenderer": {
+                                                            "videoId": FIRST
+                                                        }
+                                                    },
+                                                    {
+                                                        "continuationItemRenderer": {
+                                                            "continuationEndpoint": {
+                                                                "continuationCommand": {
+                                                                    "token": "NEXT_PAGE"
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+            return {
+                "_type": "playlist",
+                "entries": extractor.get_info_extractor("YoutubeTab")._entries(
+                    tab, PLAYLIST, {}, None, None
+                ),
+            }
 
-            return {"_type": "playlist", "entries": entries()}
+        def api(ie, *args, **kwargs):
+            ie._downloader.urlopen("https://www.youtube.com/")
+            return {
+                "onResponseReceivedActions": [
+                    {
+                        "appendContinuationItemsAction": {
+                            "continuationItems": [
+                                {"playlistVideoRenderer": {"videoId": SECOND}}
+                            ]
+                        }
+                    }
+                ]
+            }
+
+        from yt_dlp.extractor.youtube import YoutubeTabIE
 
         from src.youtube_playlist import RequestPolicy
 
@@ -537,6 +828,7 @@ class BatchTests(unittest.TestCase):
         )
         with (
             patch.object(YoutubeDL, "extract_info", new=extract),
+            patch.object(YoutubeTabIE, "_call_api", new=api),
             patch.object(
                 YoutubeDL,
                 "urlopen",
