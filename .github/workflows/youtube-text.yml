@@ -5,6 +5,7 @@ on:
     branches: [dev]
     paths:
       - "src/youtube_text.py"
+      - "src/youtube_playlist*.py"
       - "tests/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -48,9 +49,9 @@ jobs:
         run: python -m pytest --capture=sys -q
       - name: Lint and format
         run: |
-          ruff check src/youtube_text.py tests
-          ruff format --check src/youtube_text.py tests
+          ruff check src/youtube_text.py src/youtube_playlist*.py tests
+          ruff format --check src/youtube_text.py src/youtube_playlist*.py tests
       - name: Type check
-        run: mypy --explicit-package-bases --follow-untyped-imports src/youtube_text.py tests
+        run: mypy --explicit-package-bases --follow-untyped-imports src/youtube_text.py src/youtube_playlist*.py tests
       - name: Check lockfile
         run: uv lock --check

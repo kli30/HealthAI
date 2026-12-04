@@ -188,7 +188,24 @@ not an offline unit suite. Full pytest collection also imports
 and `tqdm` installed, `python -m pytest -q --capture=sys` runs the full discovered
 suite without model downloads or paid calls. System-stream capture avoids a
 file-descriptor capture `FileNotFoundError` observed in the development sandbox.
-The explicit unittest suite needs only the YouTube optional dependencies.
+The explicit unittest suite also needs hatchling and packaging for its wheel-installation regression.
+
+## YouTube playlist batches (issue #6)
+
+Get a dictionary keyed by video ID, reusing the single-video result format:
+
+```bash
+python -m src.youtube_playlist \
+  'https://www.youtube.com/playlist?list=YOUR_PLAYLIST_ID' \
+  --state-dir /path/to/shared-youtube-state > video-texts.json
+```
+
+Runs sequentially with randomized 15–30-second request spacing, at most two
+transient retries with backoff, immediate stop on blocking, persistent cooldown,
+and per-stage resumable checkpoints. `YOUR_PLAYLIST_ID` is a placeholder.
+No guarantee against blocking or permission for automated access is implied.
+Use the same state directory for all batch callers; no live playlist crawl is
+part of the tests. See [playlist API, safety limits, and resume guide](docs/youtube-playlists.md).
 
 ## Features
 
