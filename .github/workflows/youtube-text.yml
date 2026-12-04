@@ -1,0 +1,56 @@
+name: YouTube text checks
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - "src/youtube_text.py"
+      - "tests/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/youtube-text.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install build and verification tools
+        run: python -m pip install hatchling packaging pytest pytest-subtests ruff mypy tqdm uv tomlkit
+      - name: Install the project's default YouTube dependencies (without the RAG stack)
+        shell: python
+        run: |
+          import subprocess
+          import sys
+          from pathlib import Path
+          from packaging.requirements import Requirement
+          from packaging.utils import canonicalize_name
+          import tomlkit
+          project = tomlkit.parse(Path("pyproject.toml").read_text())["project"]
+          names = {"youtube-transcript-api", "yt-dlp"}
+          requirements = [
+              value for value in project["dependencies"]
+              if canonicalize_name(Requirement(value).name) in names
+          ]
+          assert len(requirements) == 2, "Both YouTube providers must be default dependencies"
+          subprocess.run([sys.executable, "-m", "pip", "install", *requirements], check=True)
+      - name: Offline tests (including built-wheel dependency contract)
+        run: python -m pytest --capture=sys -q
+      - name: Lint and format
+        run: |
+          ruff check src/youtube_text.py tests
+          ruff format --check src/youtube_text.py tests
+      - name: Type check
+        run: mypy --explicit-package-bases --follow-untyped-imports src/youtube_text.py tests
+      - name: Check lockfile
+        run: uv lock --check

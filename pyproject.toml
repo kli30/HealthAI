@@ -22,6 +22,14 @@ dependencies = [
     "ipykernel>=7.1.0",
     "openai>=2.13.0",
     "sentence-transformers>=5.2.0",
+    "youtube-transcript-api>=1.2,<2",
+    "yt-dlp>=2025.1.15",
+]
+
+[project.optional-dependencies]
+youtube = [
+    "youtube-transcript-api>=1.2,<2",
+    "yt-dlp>=2025.1.15",
 ]
 
 [project.urls]
