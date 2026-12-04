@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -456,6 +457,22 @@ def main() -> int:
     args = parser.parse_args()
     result = YouTubeTextClient().get(args.url)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    missing = [
+        package
+        for stage, package in (
+            ("transcript", "youtube-transcript-api>=1.2,<2"),
+            ("metadata", "yt-dlp>=2025.1.15"),
+        )
+        if result[f"{stage}_status"] == "dependency_missing"
+    ]
+    if missing:
+        packages = " ".join(f"'{package}'" for package in missing)
+        print(
+            f"Missing YouTube dependency: {', '.join(missing)}. "
+            "Run `uv sync` in the project and use `uv run python -m src.youtube_text URL`, "
+            f"or install into this Python environment with `python -m pip install {packages}`.",
+            file=sys.stderr,
+        )
     return 0 if result["status"] == "ok" else 1
 
 

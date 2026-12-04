@@ -80,9 +80,9 @@ Fetch existing captions and the video's introduction/description without loading
 ChromaDB, models or LLM clients. Standalone API and JSON CLI; no automatic RAG import.
 
 ```bash
-# Existing project environment:
-uv sync --extra youtube
-python -m src.youtube_text 'https://www.youtube.com/watch?v=VIDEO_ID_HERE'
+# Existing project environment (both YouTube providers install by default):
+uv sync
+uv run python -m src.youtube_text 'https://www.youtube.com/watch?v=VIDEO_ID_HERE'
 
 # Small isolated environment, without ML/RAG dependencies:
 python3 -m venv /path/to/healthai-youtube-venv
@@ -93,6 +93,15 @@ python3 -m venv /path/to/healthai-youtube-venv
 
 Replace `VIDEO_ID_HERE` with a real 11-character ID; these placeholders are not
 verified live examples. Run from the repository root, or install the project.
+
+**If captions work but metadata says `dependency_missing`:** the Python running
+this command cannot import `yt-dlp`; this does not mean the video lacks metadata.
+Run `uv sync` and use `uv run python -m src.youtube_text URL` so the command uses
+the synchronized environment. For a standalone environment, install both packages
+using that environment's Python as shown above. The CLI emits an installation
+hint on stderr while preserving machine-readable JSON on stdout. The `youtube`
+extra remains supported for compatibility, but is no longer needed for a normal
+project installation. No package is installed automatically at runtime.
 
 ```python
 from src.youtube_text import YouTubeTextClient
@@ -129,7 +138,7 @@ result = client.get('https://www.youtube.com/watch?v=VIDEO_ID_HERE')
 | `unavailable` | Video unavailable/private/unplayable/age-restricted. |
 | `transient_error` | Timeout/connection failure or recognized server error. |
 | `provider_error` | Unrecognized failure, malformed response or empty captions. |
-| `dependency_missing` | Optional YouTube dependency not installed. |
+| `dependency_missing` | A YouTube provider package is not importable in the active Python environment. |
 | `partial` | Captions succeeded but metadata retrieval failed. |
 
 When captions fail, overall status is the caption status. Metadata is attempted
@@ -149,11 +158,14 @@ New CLI processes have no shared cooldown. Reuse a client; do not run retry loop
 or many CLI processes against a blocked network. No proxy evasion, browser-cookie
 harvesting, credentials or paid service is configured.
 
-**Offline verification:** install only the two optional packages in the isolated
-environment above, then run (no YouTube requests or paid LLM calls):
+**Offline verification:** install the two provider packages in the isolated
+environment above, plus the build/test tools below, then run (no YouTube requests
+or paid LLM calls). The installation regression builds a wheel and checks that
+both providers are required without requesting an extra.
 
 ```bash
-python -m unittest discover -v
+python -m pip install hatchling packaging pytest pytest-subtests ruff mypy tqdm
+python -m pytest --capture=sys -q
 # Equivalent explicit suite:
 python -m unittest discover -s tests -v
 # Optional checks: install ruff and mypy in that environment first.
