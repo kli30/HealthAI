@@ -206,7 +206,7 @@ class DefaultPlaylistProvider:
             raise ProviderError("invalid_url")
         try:
             from yt_dlp import YoutubeDL
-            from yt_dlp.utils import DownloadError
+            from yt_dlp.utils import DownloadError, ExtractorError
         except ImportError as exc:
             raise ProviderError("dependency_missing") from exc
 
@@ -217,6 +217,10 @@ class DefaultPlaylistProvider:
             def warning(self, message: str) -> None:
                 if DefaultYouTubeProvider._is_block_signal(message):
                     raise ProviderError("blocked")
+                if "incomplete data" in message.casefold():
+                    # yt-dlp can warn and end lazy pagination normally. This is
+                    # not evidence that the playlist has been fully enumerated.
+                    raise ProviderError("provider_error")
 
             def error(self, message: str) -> None:
                 self.warning(message)
@@ -232,6 +236,7 @@ class DefaultPlaylistProvider:
             "ignoreerrors": False,
             "retries": 0,
             "extractor_retries": 0,
+            "extractor_args": {"youtube": {"raise_incomplete_data": ["1"]}},
             "fragment_retries": 0,
             "socket_timeout": 10,
             "writesubtitles": False,
@@ -257,7 +262,8 @@ class DefaultPlaylistProvider:
                     ):
                         raise ProviderError("provider_error")
                     yield video_id
-        except DownloadError as exc:
+        except (DownloadError, ExtractorError) as exc:
+            # Lazy iteration can surface raw ExtractorError outside extract_info.
             message = str(exc).casefold()
             status = (
                 "blocked"
@@ -542,12 +548,25 @@ class YouTubePlaylistClient:
                 if needs_network and self.clock() < policy.state["blocked_until"]:
                     raise PlaylistError("blocked", results())
                 result = client.get(f"https://www.youtube.com/watch?v={video_id}")
-                state["results"][video_id] = result
-                save()
-                if "blocked" in (
+                blocked = "blocked" in (
                     result["transcript_status"],
                     result["metadata_status"],
+                )
+                # Cooldown may suppress a stage before our provider can return
+                # its persisted success. Never replace that data with placeholders.
+                preserved = state["results"].get(video_id, {})
+                for stage, keys in (
+                    ("transcript", ("transcript",)),
+                    ("metadata", ("author", "title", "description", "keywords")),
                 ):
+                    if preserved.get(f"{stage}_status") == "ok":
+                        result[f"{stage}_status"] = "ok"
+                        for key in keys:
+                            result[key] = deepcopy(preserved[key])
+                _set_status(result)
+                state["results"][video_id] = result
+                save()
+                if blocked:
                     raise PlaylistError("blocked", results())
             return results()
 

@@ -86,6 +86,10 @@ except PlaylistError as error:
   After a video-stage block, already completed results are retained and the rest
   remain pending. Private/deleted videos can return `unavailable` without stopping
   otherwise healthy processing.
+- Known non-blocking limitation: if writing the shared timing ledger fails, the
+  batch stops before sending the next request, but its error may contain an empty
+  partial-result mapping. Already committed video/stage data remains in the
+  per-playlist checkpoint. Preserve that checkpoint when diagnosing storage errors.
 
 ## Output and verification
 

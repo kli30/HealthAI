@@ -321,6 +321,105 @@ class BatchTests(unittest.TestCase):
             caught.exception.results[FIRST]["transcript"], "Captions " + FIRST
         )
 
+    def test_real_upstream_incomplete_continuation_does_not_complete_discovery(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.youtube import YoutubeTabIE
+
+        def initial_entries(extractor, renderer, continuation_list):
+            continuation_list[0] = {"continuation": "NEXT_PAGE"}
+            yield {"id": FIRST}
+
+        def playlist(extractor, url, download):
+            tab = {"content": {"sectionListRenderer": {}}}
+            iterator = YoutubeTabIE(extractor)._entries(tab, PLAYLIST, {}, None, None)
+            return {"_type": "playlist", "entries": iterator}
+
+        client = self.client(discover=DefaultPlaylistProvider().ids)
+        with (
+            patch.object(YoutubeDL, "extract_info", new=playlist),
+            patch.object(YoutubeTabIE, "_extract_entries", new=initial_entries),
+            patch.object(
+                YoutubeTabIE, "_call_api", return_value={"responseContext": {}}
+            ) as api,
+            self.assertRaises(PlaylistError) as caught,
+        ):
+            client.get(URL)
+        self.assertEqual(caught.exception.status, "provider_error")
+        self.assertEqual(list(caught.exception.results), [FIRST])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(api.call_count, 1)
+        state = json.loads((self.root / f"{PLAYLIST}.json").read_text())
+        self.assertFalse(state["discovery_complete"])
+        resumed = self.client().get(URL)
+        self.assertEqual(list(resumed), [FIRST, SECOND])
+
+    def test_real_upstream_valid_continuation_completes_discovery(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.youtube import YoutubeTabIE
+
+        def initial_entries(extractor, renderer, continuation_list):
+            continuation_list[0] = {"continuation": "NEXT_PAGE"}
+            yield {"id": FIRST}
+
+        def playlist(extractor, url, download):
+            tab = {"content": {"sectionListRenderer": {}}}
+            return {
+                "_type": "playlist",
+                "entries": YoutubeTabIE(extractor)._entries(
+                    tab, PLAYLIST, {}, None, None
+                ),
+            }
+
+        payload = {
+            "onResponseReceivedActions": [
+                {
+                    "appendContinuationItemsAction": {
+                        "continuationItems": [
+                            {
+                                "playlistVideoRenderer": {
+                                    "videoId": SECOND,
+                                    "title": {"runs": [{"text": "Second"}]},
+                                    "lengthSeconds": "10",
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        with (
+            patch.object(YoutubeDL, "extract_info", new=playlist),
+            patch.object(YoutubeTabIE, "_extract_entries", new=initial_entries),
+            patch.object(YoutubeTabIE, "_call_api", return_value=payload) as api,
+        ):
+            result = self.client(discover=DefaultPlaylistProvider().ids).get(URL)
+        self.assertEqual(list(result), [FIRST, SECOND])
+        self.assertEqual(result[SECOND]["status"], "ok")
+        self.assertEqual(api.call_count, 1)
+        saved = json.loads((self.root / f"{PLAYLIST}.json").read_text())
+        self.assertTrue(saved["discovery_complete"])
+
+    def test_transcript_block_resume_preserves_successful_metadata(self):
+        self.failures[("transcript", FIRST)] = ["provider_error"]
+        first = self.client().get(URL)
+        self.assertEqual(first[FIRST]["metadata_status"], "ok")
+        self.failures[("transcript", FIRST)] = ["blocked"]
+        with self.assertRaises(PlaylistError) as caught:
+            self.client().get(URL)
+        blocked = caught.exception.results[FIRST]
+        self.assertEqual(blocked["transcript_status"], "blocked")
+        self.assertEqual(blocked["metadata_status"], "ok")
+        self.assertEqual(blocked["author"], "Publisher")
+        saved = json.loads((self.root / f"{PLAYLIST}.json").read_text())["results"][
+            FIRST
+        ]
+        self.assertEqual(saved["metadata_status"], "ok")
+        self.assertEqual(saved["description"], "Full introduction")
+        self.time.now += 300
+        resumed = self.client().get(URL)
+        self.assertEqual(resumed[FIRST]["status"], "ok")
+        self.assertEqual(self.calls.count(("metadata", FIRST)), 1)
+
     def test_block_cooldown_applies_to_another_playlist(self):
         self.failures[("transcript", FIRST)] = ["blocked"]
         with self.assertRaises(PlaylistError):
