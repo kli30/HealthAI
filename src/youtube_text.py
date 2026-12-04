@@ -70,7 +70,21 @@ class TextProvider(Protocol):
 
 
 class DefaultYouTubeProvider:
-    """Caption-first adapters; optional packages are imported only on use."""
+    """Caption-first adapters; packages are imported only on use."""
+
+    def __init__(self, before_request: Callable[[], None] | None = None):
+        self.before_request = before_request
+
+    @staticmethod
+    def pace_extractor(extractor: Any, before_request: Callable[[], None]) -> None:
+        """Pace yt-dlp's actual HTTP boundary, including internal pagination."""
+        original = extractor.urlopen
+
+        def urlopen(*args: Any, **kwargs: Any) -> Any:
+            before_request()
+            return original(*args, **kwargs)
+
+        extractor.urlopen = urlopen
 
     @staticmethod
     def _validate_id(video_id: str) -> None:
@@ -184,6 +198,7 @@ class DefaultYouTubeProvider:
             raise ProviderError("dependency_missing") from exc
 
         validate_player_response = self._validate_player_response
+        before_request = self.before_request
 
         class TimeoutSession(requests.Session):
             def post(self, url: str | bytes, *args: Any, **kwargs: Any) -> Any:
@@ -209,6 +224,8 @@ class DefaultYouTubeProvider:
                 self, method: str, url: str | bytes, *args: Any, **kwargs: Any
             ) -> Any:
                 kwargs["timeout"] = 10
+                if before_request is not None:
+                    before_request()
                 return super().request(method, url, *args, **kwargs)
 
         try:
@@ -307,6 +324,8 @@ class DefaultYouTubeProvider:
         }
         try:
             with YoutubeDL(options) as extractor:
+                if self.before_request is not None:
+                    self.pace_extractor(extractor, self.before_request)
                 info = extractor.extract_info(
                     f"https://www.youtube.com/watch?v={video_id}", download=False
                 )
